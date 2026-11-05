@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
-from app.api.v1 import auth, cities, dashboard, forecast, optimization, reports, simulation, weather
+from app.api.v1 import auth, cities, dashboard, forecast, forecast_analytics, optimization, reports, simulation, weather
 
 
 settings = get_settings()
@@ -41,6 +41,9 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
     app.include_router(cities.router, prefix=settings.API_V1_PREFIX)
+    # v2 forecast analytics FIRST: for /live, /accuracy, /actual-vs-predicted, /latest-available-date and
+    # /loss-curve the first matching route wins, so these supersede the old handlers in forecast.py.
+    app.include_router(forecast_analytics.router, prefix=settings.API_V1_PREFIX)
     app.include_router(forecast.router, prefix=f"{settings.API_V1_PREFIX}/forecast", tags=["forecast"])
     app.include_router(optimization.router, prefix=settings.API_V1_PREFIX)
     app.include_router(simulation.router, prefix=settings.API_V1_PREFIX)

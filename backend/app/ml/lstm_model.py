@@ -21,6 +21,21 @@ api/deps.py, not here. This keeps the ML layer honestly a "plugin," as
 the architecture requires — it depends on interfaces.py and
 preprocessing.py, not on infrastructure.
 
+*** FIX (see project history): predict() previously treated the model's
+descaled output as ALREADY the final absolute MW prediction, with no
+anchor logic at all. This happened to be correct only because every
+currently-promoted LSTM artifact (confirmed via check_scaler_type.py:
+Ahmedabad, Chennai, Hyderabad, Kolkata, Mumbai) predates the
+delta-target fix in feature_engineering.py/trainer.py. If this model were
+ever retrained via the now-fixed trainer.py -- which fits target scalers
+on DELTAS, not absolute levels -- this method would have silently served
+a tiny day-to-day change as if it were the entire forecasted demand,
+with no error or warning. Now uses
+preprocessing.reconstruct_absolute_prediction, which auto-detects
+delta-vs-absolute per model at runtime via the scaler's fitted
+statistics, so this stays correct across a retrain instead of assuming
+today's artifact era holds forever. ***
+
 NOTE ON SANDBOX EXECUTION: same caveat as ml-training/scripts/model.py —
 written against TensorFlow/Keras 2.x, not executable in the authoring
 sandbox (no tensorflow installed). preprocessing.py and model_registry.py
@@ -176,11 +191,17 @@ class LSTMForecaster(Forecaster):
 
         raw = loaded.model.predict(window_scaled, verbose=0)
 
+        # anchor_mw = today's real value -- required both to reconstruct a
+        # delta-based model's prediction AND, harmlessly, to run the
+        # era-detection heuristic even for an absolute-level model (where
+        # it's used only for the detection comparison, not added on top).
+        anchor_mw = float(df.loc[pd.Timestamp(request.as_of_date), "total_demand_mw"])
+
         if request.horizon == ForecastHorizon.NEXT_DAY:
-            predicted_mw = float(preprocessing.inverse_target_scaler(loaded.day_scaler, raw["next_day"])[0])
+            predicted_mw = preprocessing.reconstruct_absolute_prediction(loaded.day_scaler, raw["next_day"], anchor_mw)
             target_date = request.as_of_date + timedelta(days=1)
         elif request.horizon == ForecastHorizon.NEXT_WEEK:
-            predicted_mw = float(preprocessing.inverse_target_scaler(loaded.week_scaler, raw["next_week"])[0])
+            predicted_mw = preprocessing.reconstruct_absolute_prediction(loaded.week_scaler, raw["next_week"], anchor_mw)
             target_date = request.as_of_date + timedelta(days=7)
         else:
             raise ValueError(f"Unsupported horizon: {request.horizon}")

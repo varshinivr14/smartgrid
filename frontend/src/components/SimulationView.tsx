@@ -38,9 +38,8 @@ export const SimulationView: React.FC<SimulationViewProps> = ({ selectedCity }) 
     ]).then(([wRes, gRes, dRes]) => {
       if (!isMounted) return;
 
-      // Scenarios are city-scoped on the real backend (e.g. only Delhi has
-      // heatwave_delhi/solar_failure_delhi today) — filter to this city
-      // rather than assuming every scenario key applies everywhere.
+      // The backend returns city-scoped scenario definitions. Keep this
+      // filter as a defensive guard so a mismatched definition cannot be run.
       const w = wRes.status === 'fulfilled' ? wRes.value.filter(s => s.city === selectedCity.name) : [];
       const g = gRes.status === 'fulfilled' ? gRes.value.filter(s => s.city === selectedCity.name) : [];
       setWeatherScenarios(w);
@@ -204,7 +203,7 @@ export const SimulationView: React.FC<SimulationViewProps> = ({ selectedCity }) 
         {genResult && (
           <div className="p-5 rounded-xl bg-slate-950 border border-amber-500/30 space-y-3">
             <span className="text-xs font-bold uppercase tracking-wider text-amber-400">QAOA Emergency Re-dispatch Strategy</span>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 font-mono text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 font-mono text-xs">
               <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
                 <span className="text-slate-400 block">Coal Thermal</span>
                 <span className="text-slate-200 font-bold">{genResult.scenario_allocation.coal_mw} MW</span>
@@ -225,7 +224,19 @@ export const SimulationView: React.FC<SimulationViewProps> = ({ selectedCity }) 
                 <span className="text-slate-400 block">Battery Discharged</span>
                 <span className="text-purple-400 font-bold">{genResult.scenario_allocation.battery_discharge_mw} MW</span>
               </div>
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-violet-500/30">
+                <span className="text-slate-400 block">Grid Import</span>
+                <span className="text-violet-300 font-bold">{genResult.scenario_allocation.import_mw} MW</span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                <span className="text-slate-400 block">Total Supply</span>
+                <span className="text-white font-bold">{genResult.scenario_allocation.total_supply_mw} MW</span>
+              </div>
             </div>
+            <p className="text-[11px] text-slate-500">
+              Local generation can be zero when grid import is the least-cost dispatch or local capacity is unavailable.
+              Demand: {genResult.scenario_allocation.target_demand_mw} MW; balance error: {genResult.scenario_allocation.mismatch_mw} MW.
+            </p>
           </div>
         )}
       </div>

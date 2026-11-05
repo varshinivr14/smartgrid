@@ -34,6 +34,13 @@ uvicorn app.main:app --reload
 # API docs: http://localhost:8000/api/v1/docs
 ```
 
+The backend loads `backend/.env` from the project location, so the server can
+also be started from the repository root:
+
+```powershell
+python -m uvicorn app.main:app --app-dir backend --reload --port 8000
+```
+
 ## Test
 
 ```bash

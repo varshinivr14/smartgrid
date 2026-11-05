@@ -19,6 +19,8 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+  const [lastTelemetryRefresh, setLastTelemetryRefresh] = useState<Date | null>(null);
+  const LIVE_REFRESH_MS = 5 * 60 * 1000;
 
   const loadTelemetry = () => {
     Promise.all([
@@ -29,9 +31,11 @@ export function App() {
         setCities(cRes);
         setOverview(oRes);
         setSelectedCity(prev => prev ?? (cRes.length > 0 ? cRes[0] : null));
+        setLastTelemetryRefresh(new Date());
       })
       .catch(err => {
         console.error('Failed to load Digital Twin telemetry:', err);
+        if (err?.status === 401) handleLogout();   // session expired: ask for a fresh login instead of silently going stale
       });
   };
 
@@ -70,6 +74,14 @@ export function App() {
 
     return () => { isMounted = false; };
   }, []);
+
+  // Live refresh: runs only while someone is signed in (including a login made through the modal),
+  // and stops on logout. Previously the timer existed only if a token was already stored at page load.
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(loadTelemetry, LIVE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [user]);
 
   const handleUserUpdate = (u: User) => {
     setUser(u);
@@ -129,6 +141,7 @@ export function App() {
               <DashboardView
                 overview={overview}
                 cities={cities}
+                lastTelemetryRefresh={lastTelemetryRefresh}
                 onSelectCity={(city) => setSelectedCity(city)}
                 onNavigateTab={(tab) => setActiveTab(tab)}
               />
@@ -158,7 +171,7 @@ export function App() {
             <Zap className="h-4 w-4 text-cyan-400" />
             <span className="font-semibold text-slate-300">Indian Smart Grid Digital Twin</span>
             <span className="text-slate-600">•</span>
-            <span>LSTM Forecasting & QAOA Hybrid Optimization</span>
+            <span>GBT + LSTM Forecasting & QAOA Hybrid Optimization</span>
           </div>
           <div className="flex items-center gap-4 font-mono">
             <span>Backend: <span className="text-emerald-400">FastAPI :8000</span></span>

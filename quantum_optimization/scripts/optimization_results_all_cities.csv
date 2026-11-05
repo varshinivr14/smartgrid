@@ -1,0 +1,9 @@
+city,target_demand_mw,optimization_score,matched_classical_optimum,objective_gap,coal_mw,hydro_mw,wind_mw,solar_mw,import_mw,battery_charge_mw,battery_discharge_mw,mismatch_mw,battery_conflict,renewable_share_pct,cost_reduction_pct,power_loss_reduction_pct,grid_stability_score,execution_time_ms,co2_reduction_pct
+Ahmedabad,3051.32,100.0,True,0.0,0.0,0.0,9.32,997.89,1993.53,0.0,50.0,-0.58,False,33.02,57.48,-108.87,99.98,5460,
+Bangalore,2497.14,100.0,False,6.00000000372529,0.0,0.0,58.76,1689.78,699.2,0.0,50.0,0.6,False,70.0,76.08,-46.69,99.98,3630,
+Chennai,2137.81,100.0,True,3.725290298461914e-09,0.0,488.36,28.11,821.71,798.12,0.0,0.0,-1.52,False,62.64,67.85,-62.15,99.93,3408,
+Delhi,7379.13,100.0,True,0.0,2006.0,0.0,0.0,211.0,5165.39,0.0,0.0,3.26,False,2.86,30.53,-116.71,99.96,3841,
+Hyderabad,3810.47,100.0,True,0.0,1902.1,0.0,1.38,1355.86,533.47,0.0,16.67,-0.99,False,35.63,38.12,-23.31,99.97,3580,
+Kolkata,1386.38,100.0,True,1.862645149230957e-09,977.29,0.0,0.0,52.94,323.49,0.0,33.33,0.67,False,3.82,15.13,-38.94,99.95,4264,
+Mumbai,4825.3,100.0,True,0.0,3485.36,1051.58,54.02,0.0,225.18,0.0,16.67,7.51,False,22.88,19.35,-7.93,99.84,3479,
+Pune,1816.61,100.0,True,0.0,0.0,375.93,0.0,173.25,1271.62,0.0,0.0,4.2,False,30.16,51.87,-116.9,99.77,3233,

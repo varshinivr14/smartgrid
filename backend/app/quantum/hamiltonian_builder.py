@@ -65,7 +65,7 @@ N_BLOCKS = 1  # per source — validated local config. Reduced from an original
 # simulation. This is a genuine scalability limitation of the local-testing
 # setup, not a limitation of the QAOA formulation itself.
 N_BATTERY_BITS = 2  # charge and discharge each get this many bits
-N_IMPORT_BITS = 2   # grid-interconnect import, same binary-weighted encoding as battery
+N_IMPORT_BITS = 4   # finer grid-interconnect resolution reduces balance error
 
 
 # Illustrative relative cost weights (dimensionless, NOT Rs/kWh) reflecting
@@ -92,6 +92,8 @@ class DispatchProblem:
     target_demand_mw: float
     battery_power_rating_mw: float
     import_capacity_mw: float | None = None
+    battery_available_mw: float | None = None
+    battery_charge_available_mw: float | None = None
     demand_penalty_weight: float = 5.0
     battery_conflict_penalty_weight: float = 3.0
 
@@ -106,6 +108,16 @@ class DispatchProblem:
             # results) that this city relies heavily on inter-state import
             # rather than local generation alone.
             self.import_capacity_mw = self.target_demand_mw
+        if self.battery_available_mw is None:
+            self.battery_available_mw = self.battery_power_rating_mw
+        self.battery_available_mw = min(
+            self.battery_power_rating_mw, max(0.0, self.battery_available_mw)
+        )
+        if self.battery_charge_available_mw is None:
+            self.battery_charge_available_mw = self.battery_power_rating_mw
+        self.battery_charge_available_mw = min(
+            self.battery_power_rating_mw, max(0.0, self.battery_charge_available_mw)
+        )
         self.var_index = self._build_variable_index()
         self.n_qubits = len(self.var_index)
 
@@ -138,7 +150,11 @@ class DispatchProblem:
         """Binary-weighted bits: bit 0 = rating/2^N, bit 1 = rating*2/2^N, etc.
         so N_BATTERY_BITS bits span 0..(2^N_BATTERY_BITS - 1) * (rating/2^N_BATTERY_BITS)
         ~= 0..rating MW in equal steps."""
-        step = self.battery_power_rating_mw / (2 ** N_BATTERY_BITS - 1)
+        step = self.battery_available_mw / (2 ** N_BATTERY_BITS - 1)
+        return step * (2 ** bit_position)
+
+    def battery_charge_bit_mw(self, bit_position: int) -> float:
+        step = self.battery_charge_available_mw / (2 ** N_BATTERY_BITS - 1)
         return step * (2 ** bit_position)
 
     def import_bit_mw(self, bit_position: int) -> float:
@@ -184,7 +200,7 @@ def build_qubo(problem: DispatchProblem) -> np.ndarray:
             w[idx[("gen", s, k)]] += block_mw
     for k in range(N_BATTERY_BITS):
         w[idx[("battery_discharge", k)]] += problem.battery_bit_mw(k)
-        w[idx[("battery_charge", k)]] -= problem.battery_bit_mw(k)
+        w[idx[("battery_charge", k)]] -= problem.battery_charge_bit_mw(k)
     for k in range(N_IMPORT_BITS):                                    # NEW
         w[idx[("import", k)]] += problem.import_bit_mw(k)    
 
@@ -276,7 +292,7 @@ def decode_solution(problem: DispatchProblem, x: np.ndarray) -> dict:
         result[f"{s}_mw"] = round(n_active * block_mw, 2)
 
     charge_mw = sum(
-        int(x[idx[("battery_charge", k)]]) * problem.battery_bit_mw(k) for k in range(N_BATTERY_BITS)
+        int(x[idx[("battery_charge", k)]]) * problem.battery_charge_bit_mw(k) for k in range(N_BATTERY_BITS)
     )
     discharge_mw = sum(
         int(x[idx[("battery_discharge", k)]]) * problem.battery_bit_mw(k) for k in range(N_BATTERY_BITS)

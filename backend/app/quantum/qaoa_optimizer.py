@@ -155,8 +155,9 @@ def run_qaoa(
         classical_label = "greedy_heuristic"
 
     gap = qaoa_objective_value - classical["objective_value"]
-    demand_scale = problem.demand_penalty_weight * max(problem.target_demand_mw, 1.0) ** 2
-    optimization_score = max(0.0, 100.0 * (1 - abs(gap) / demand_scale))
+    objective_scale = max(abs(classical["objective_value"]), 1.0)
+    optimization_score = max(0.0, 100.0 * (1 - abs(gap) / objective_scale))
+    recommended_x = classical["x"] if qaoa_objective_value > classical["objective_value"] else x_qaoa
 
     return {
         "qaoa": {
@@ -176,6 +177,7 @@ def run_qaoa(
         "objective_gap": gap,
         "optimization_score": round(optimization_score, 2),
         "qaoa_matches_classical_optimum": bool(abs(gap) < 1e-6),
+        "recommended_decoded": decode_solution(problem, recommended_x),
     }
 
 

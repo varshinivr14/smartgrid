@@ -14,6 +14,14 @@ in a way that's hard to detect (no error, just bad numbers).
 script) — training builds thousands of sliding windows over history;
 serving a live prediction needs exactly one window: the most recent
 `lookback` days of real data as of `as_of_date`.
+
+`reconstruct_absolute_prediction` (see its own docstring) exists because
+model_registry.py's artifacts don't self-describe whether their target
+scaler was fit on absolute demand levels or on deltas-from-anchor (see
+feature_engineering.py's delta-target fix) -- unlike
+quantum_optimization/scripts/forecast_to_dispatch.py, which could detect
+this from which of two candidate scaler filenames existed. Detection
+happens at runtime here instead, via the scaler's fitted statistics.
 """
 from __future__ import annotations
 
@@ -60,6 +68,46 @@ def apply_target_scaler(scaler: StandardScaler, y: np.ndarray) -> np.ndarray:
 
 def inverse_target_scaler(scaler: StandardScaler, y_scaled: np.ndarray) -> np.ndarray:
     return scaler.inverse_transform(np.asarray(y_scaled).reshape(-1, 1)).ravel()
+
+
+def reconstruct_absolute_prediction(scaler: StandardScaler, raw_scaled_output: np.ndarray, anchor_mw: float) -> float:
+    """
+    Turns a model's raw scaled output into an ABSOLUTE MW prediction,
+    auto-detecting whether `scaler` was fit on DELTAS (change from the
+    anchor day) or ABSOLUTE demand levels.
+
+    WHY THIS EXISTS: feature_engineering.py's delta-target fix means any
+    model trained by the CURRENT trainer.py has target scalers fit on
+    deltas. But model_registry.py always saves/loads scalers under one
+    fixed filename regardless of era -- unlike
+    quantum_optimization/scripts/forecast_to_dispatch.py, which could
+    tell pre- vs post-fix models apart by which of two candidate scaler
+    filenames existed. That filename-based signal doesn't exist here, so
+    detection has to happen at runtime instead.
+
+    Confirmed via check_scaler_type.py against all 5 currently-promoted
+    LSTM artifacts (Ahmedabad, Chennai, Hyderabad, Kolkata, Mumbai): every
+    one is an ABSOLUTE-LEVEL (pre-fix) scaler, despite feature_engineering.py
+    and trainer.py both having since moved to the delta convention.
+    Blindly adding the anchor to these models' output double-counts it --
+    this was caught as a real, visible bug (LSTM Load Forecast's "Actual
+    vs Predicted" chart showing predictions ~1.5-2x too high, tracking
+    the actual curve's shape almost exactly but offset multiplicatively --
+    the same signature forecast_to_dispatch.py's docstring documents for
+    its own version of this bug).
+
+    DETECTION HEURISTIC: a delta scaler's fitted mean should be small
+    relative to the city's current demand level (day-to-day change is a
+    small fraction of total demand); an absolute-level scaler's mean will
+    be comparable to a full day's demand, i.e. comparable to anchor_mw
+    itself. Comparing against a FRACTION of the current anchor (rather
+    than a fixed MW threshold) keeps this correct across cities of very
+    different scales -- a fixed threshold that works for Pune wouldn't
+    necessarily work for Delhi.
+    """
+    descaled = float(inverse_target_scaler(scaler, raw_scaled_output)[0])
+    is_delta_scaler = abs(float(scaler.mean_[0])) < 0.5 * abs(anchor_mw)
+    return anchor_mw + descaled if is_delta_scaler else descaled
 
 
 # ---------------------------------------------------------------------------

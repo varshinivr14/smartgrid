@@ -17,7 +17,7 @@ that needs updating, not the router.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 
 from app.ml.interfaces import Forecaster, ForecastHorizon, ForecastRequest, ForecastResult
 from app.ml.model_registry import ModelNotFoundError
@@ -40,7 +40,7 @@ SUPPORTED_CITIES = {
 class ForecastCityLoadInput:
     city: str
     horizon: ForecastHorizon
-    as_of_date: date | None = None  # None -> defaults to yesterday, see execute()
+    as_of_date: date | None = None  # None -> newest complete date available to the forecaster
 
 
 class ForecastCityLoadUseCase:
@@ -50,14 +50,19 @@ class ForecastCityLoadUseCase:
     def execute(self, request: ForecastCityLoadInput) -> ForecastResult:
         city = self._normalize_city(request.city)
 
-        # Default as_of_date to yesterday, not today: "today" is still in
-        # progress and its features (e.g. rolling averages, full-day
-        # weather) won't be complete real data yet — predicting off an
-        # incomplete "today" row would be predicting off partially
-        # fabricated inputs, which this project's data-honesty stance
-        # (see ml-training/scripts/data_preparation.py's docstring)
-        # explicitly avoids elsewhere.
-        as_of_date = request.as_of_date or (date.today() - timedelta(days=1))
+        # Use the newest complete row in the data source. A calendar-based
+        # default becomes invalid whenever ingestion lags the wall clock,
+        # which made the live endpoint fail instead of forecasting from the
+        # newest real demand observation.
+        if request.as_of_date is None:
+            latest_date = getattr(self._forecaster, "latest_available_date", None)
+            if latest_date is None:
+                raise ForecastUnavailableError(
+                    f"The forecaster cannot determine the latest available date for '{city}'."
+                )
+            as_of_date = latest_date(city)
+        else:
+            as_of_date = request.as_of_date
 
         forecast_request = ForecastRequest(city=city, horizon=request.horizon, as_of_date=as_of_date)
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { LiveScorecardPanel } from './LiveScorecardPanel.js';
 import { NationalOverview, City } from '../types/index.js';
 import {
   Zap,
@@ -27,6 +28,7 @@ import {
 interface DashboardViewProps {
   overview: NationalOverview | null;
   cities: City[];
+  lastTelemetryRefresh: Date | null;
   onSelectCity: (city: City) => void;
   onNavigateTab: (tab: string) => void;
 }
@@ -34,6 +36,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   overview,
   cities,
+  lastTelemetryRefresh,
   onSelectCity,
   onNavigateTab
 }) => {
@@ -82,7 +85,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h1 className="text-2xl font-extrabold text-white mt-1">National Smart Grid Digital Twin</h1>
           <p className="text-sm text-slate-400 mt-1">
             Real-time monitoring across {overview.total_cities} Indian urban power hubs
-            ({overview.cities_with_data} with optimization data) integrated with Quantum QAOA optimization.
+            ({overview.cities_with_data} with live optimization{overview.optimizations_pending > 0 ? `, ${overview.optimizations_pending} computing` : ''}) integrated with Quantum QAOA optimization.
+          </p>
+          <p className="text-xs text-cyan-300 mt-2">
+            Observed demand as of {overview.demand_date ?? '—'} • Next-day forecast uses the same latest data
+            {lastTelemetryRefresh && ` • Dashboard refreshed ${lastTelemetryRefresh.toLocaleTimeString()}`}
           </p>
         </div>
 
@@ -102,17 +109,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 shadow-lg">
           <div className="flex items-center justify-between text-slate-400 mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider">National Demand</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Today's Demand</span>
             <Zap className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="text-2xl font-extrabold text-white">
-            {overview.national_forecast_demand_mw != null
-              ? `${overview.national_forecast_demand_mw.toLocaleString()} MW`
-              : '— no forecasts yet'}
+            {overview.current_demand_mw != null
+              ? `${overview.current_demand_mw.toLocaleString()} MW`
+              : '— no current data'}
           </div>
           <div className="text-xs text-slate-400 mt-2 flex items-center gap-1">
             <ArrowUpRight className="h-3.5 w-3.5 text-amber-400" />
-            <span>Sum of latest per-city forecasts</span>
+            <span>Sum of latest observed per-city demand</span>
           </div>
         </div>
 
@@ -201,7 +208,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </h3>
               <p className="text-xs text-slate-400">
                 {cityBarData.length > 0
-                  ? 'Latest real LSTM forecasts, per city'
+                  ? 'Latest next-day forecasts, per city'
                   : 'No cities have a forecast on record yet — run one from the LSTM Load Forecast tab'}
               </p>
             </div>
@@ -209,7 +216,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => onNavigateTab('forecast')}
               className="text-xs text-cyan-400 hover:underline font-semibold"
             >
-              LSTM Analytics →
+              Forecast Analytics →
             </button>
           </div>
 
@@ -240,7 +247,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Leaf className="h-5 w-5 text-emerald-400" />
               <span>Renewable vs Non-Renewable Mix</span>
             </h3>
-            <p className="text-xs text-slate-400">Average across cities with a completed QAOA run</p>
+            <p className="text-xs text-slate-400">Live QAOA dispatch of today's forecast, averaged across cities</p>
           </div>
 
           <div className="h-52">
@@ -268,13 +275,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-xs text-slate-500 text-center px-4">
-                No optimization runs yet — run QAOA for at least one city to see a real generation mix.
+                Live optimization is still computing for the current forecast — this fills in automatically within a minute or two.
               </div>
             )}
           </div>
         </div>
 
       </div>
+
+      <LiveScorecardPanel />
+
 
       {/* Cities Overview Grid */}
       <div>
@@ -311,21 +321,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between text-slate-400">
-                    <span>Latest Forecast:</span>
+                    <span>Today's Demand:</span>
                     <span className="font-mono text-slate-200 font-semibold">
+                      {cityData?.current_demand_mw != null ? `${cityData.current_demand_mw.toLocaleString()} MW` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Next-day Forecast:</span>
+                    <span className="font-mono text-cyan-300 font-semibold">
                       {cityData?.latest_forecast_mw != null ? `${cityData.latest_forecast_mw.toLocaleString()} MW` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Forecast Target:</span>
+                    <span className="font-mono text-cyan-300 font-semibold">
+                      {cityData?.forecast_target_date ?? '—'}
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>QAOA Renewable Share:</span>
                     <span className="font-mono text-emerald-400 font-semibold">
-                      {cityData?.renewable_pct != null ? `${cityData.renewable_pct}%` : '—'}
+                      {cityData?.renewable_pct != null ? `${cityData.renewable_pct}%` : cityData?.optimization_status === 'running' ? 'computing…' : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>Cost Reduction:</span>
                     <span className="font-mono text-cyan-400 font-semibold">
-                      {cityData?.cost_reduction_pct != null ? `${cityData.cost_reduction_pct}%` : '—'}
+                      {cityData?.cost_reduction_pct != null ? `${cityData.cost_reduction_pct}%` : cityData?.optimization_status === 'running' ? 'computing…' : '—'}
                     </span>
                   </div>
                 </div>

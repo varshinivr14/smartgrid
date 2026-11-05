@@ -10,6 +10,7 @@ forecasting one.
 from dataclasses import dataclass, replace
 
 from app.quantum.generation_capacity import GenerationCapacity
+from app.application.forecasting.forecast_city_load_use_case import SUPPORTED_CITIES
 
 
 @dataclass(frozen=True)
@@ -41,35 +42,32 @@ class GenerationScenario:
     perturbation: CapacityPerturbation
 
 
-GENERATION_SCENARIOS: dict[str, GenerationScenario] = {
-    "solar_failure_delhi": GenerationScenario(
-        key="solar_failure_delhi",
-        name="Solar Generation Failure",
-        city="Delhi",
-        description=(
-            "All solar generation capacity taken offline (e.g. major "
-            "inverter fault or grid-tie failure across solar assets). "
-            "Tests whether QAOA compensates via coal, import, or battery."
-        ),
-        perturbation=CapacityPerturbation(solar_multiplier=0.0),
-    ),
-    "coal_shutdown_delhi": GenerationScenario(
-        key="coal_shutdown_delhi",
-        name="Coal Plant Shutdown",
-        city="Delhi",
-        description=(
-            "All coal generation capacity taken offline (e.g. planned "
-            "maintenance or emergency shutdown). Tests reliance on "
-            "renewables, import, and battery when the single largest "
-            "dispatchable source is unavailable."
-        ),
-        perturbation=CapacityPerturbation(coal_multiplier=0.0),
-    ),
-    "wind_increase_delhi": GenerationScenario(
-        key="wind_increase_delhi",
-        name="Wind Generation Increase",
-        city="Delhi",
-        description="Wind capacity increased 50% (e.g. new turbine capacity coming online).",
-        perturbation=CapacityPerturbation(wind_multiplier=1.5),
-    ),
-}
+def _build_generation_scenarios() -> dict[str, GenerationScenario]:
+    scenarios: dict[str, GenerationScenario] = {}
+    for city in sorted(SUPPORTED_CITIES):
+        slug = city.lower()
+        scenarios[f"solar_failure_{slug}"] = GenerationScenario(
+            key=f"solar_failure_{slug}",
+            name="Solar Generation Failure",
+            city=city,
+            description="All solar capacity is offline; dispatch compensates with other sources.",
+            perturbation=CapacityPerturbation(solar_multiplier=0.0),
+        )
+        scenarios[f"coal_shutdown_{slug}"] = GenerationScenario(
+            key=f"coal_shutdown_{slug}",
+            name="Coal Plant Shutdown",
+            city=city,
+            description="All coal capacity is offline; dispatch relies on renewables and import.",
+            perturbation=CapacityPerturbation(coal_multiplier=0.0),
+        )
+        scenarios[f"wind_increase_{slug}"] = GenerationScenario(
+            key=f"wind_increase_{slug}",
+            name="Wind Generation Increase",
+            city=city,
+            description="Wind capacity is increased by 50%.",
+            perturbation=CapacityPerturbation(wind_multiplier=1.5),
+        )
+    return scenarios
+
+
+GENERATION_SCENARIOS = _build_generation_scenarios()

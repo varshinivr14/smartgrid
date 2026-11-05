@@ -16,32 +16,68 @@ wiring below is unverified. Validate on your machine with a SMALL problem
 first (few qubits, low reps, few COBYLA iterations) before trusting a full
 run — see the __main__ block at the bottom for a ready-to-run smoke test.
 
-VERSION NOTE: uses Aer's SamplerV2 (not the deprecated V1 Sampler, removed
-in recent Aer releases). SamplerV2 requires an explicit transpiler/pass-
-manager for any backend other than Qiskit's own StatevectorSampler —
-without it, QAOA's internal SamplingVQE machinery fails with
-"TypeError: Invalid circuits, expected Sequence[QuantumCircuit]" because
-it passes V2-style "pubs" to a sampler that (without a pass-manager)
-doesn't transpile them into a form the backend accepts.
+VERSION NOTE: uses Qiskit's V1 reference `Sampler` (qiskit.primitives.Sampler),
+NOT `StatevectorSampler` (a V2 primitive). `qiskit_algorithms==0.3.1`'s QAOA
+calls `sampler.run(circuits, parameter_values)` using the V1 calling
+convention, which a V2 sampler rejects with "StatevectorSampler.run() takes 2
+positional arguments but 3 were given" (reproduced and fixed against the
+pinned versions qiskit==1.2.4 / qiskit-algorithms==0.3.1). The V1 Sampler
+performs the same exact, noiseless statevector computation, needs no
+transpiler, and is what this qiskit_algorithms release is built for. It is
+deprecated in Qiskit 1.x and removed in Qiskit 2.0, so keep qiskit pinned at
+1.2.4 (see requirements.txt) unless qiskit-algorithms is also upgraded to a
+release with V2 primitive support. This is not literally Aer's simulator as
+the original spec said; it is a deliberate tradeoff for robustness.
 
-Required packages: qiskit, qiskit-aer, qiskit-algorithms
-    pip install qiskit qiskit-aer qiskit-algorithms
+LIVE INPUTS
+----------
+The command-line entry point uses the newest complete demand/weather data and
+the current v2 forecast model by default. It does not read any historical
+optimization CSV. Use ``--observed`` when dispatching against the latest
+published actual demand; otherwise the target is the next-day live forecast,
+which is the operational target used by the backend dashboard.
+
+Examples (from the repository root):
+    python quantum_optimization/scripts/qaoa_optimizer.py --city Mumbai
+    python quantum_optimization/scripts/qaoa_optimizer.py --city Mumbai --observed
+    python quantum_optimization/scripts/qaoa_optimizer.py --city Mumbai --target-demand 5000
+
+Required packages: qiskit, qiskit-algorithms (qiskit-aer no longer required
+for this file specifically, though still listed in requirements.txt for
+potential future use / consistency with the original tech stack).
+    pip install qiskit qiskit-algorithms
 """
 from __future__ import annotations
 
+import argparse
+import sys
+from datetime import date
+from pathlib import Path
+
 import numpy as np
+from qiskit.primitives import Sampler  # V1 reference sampler (exact statevector)
 from qiskit.quantum_info import SparsePauliOp
-from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
-from qiskit_aer import AerSimulator
-from qiskit_aer.primitives import SamplerV2
 from qiskit_algorithms import QAOA
 from qiskit_algorithms.optimizers import COBYLA
 from qiskit_algorithms.utils import algorithm_globals
-from qiskit.primitives import Sampler
 
-from classical_solver import solve_exact_brute_force, solve_greedy_heuristic
-from generation_capacity import CITY_GENERATION_CAPACITY
-from hamiltonian_builder import DispatchProblem, build_qubo, decode_solution, qubo_objective, qubo_to_ising
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO_ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.api.deps_forecast import get_forecaster
+from app.ml.interfaces import ForecastHorizon, ForecastRequest
+from app.quantum.classical_solver import solve_exact_brute_force, solve_greedy_heuristic
+from app.quantum.generation_capacity import CITY_GENERATION_CAPACITY
+from app.quantum.hamiltonian_builder import DispatchProblem, build_qubo, decode_solution, qubo_objective, qubo_to_ising
+from app.quantum.population_data import apportioned_city_capacity
+from app.quantum.operational_constraints import (
+    battery_available_mw,
+    battery_charge_available_mw,
+    import_limit_mw,
+    operational_capacity,
+)
 
 
 def _pauli_string(active_qubits: tuple[int, ...], n_qubits: int) -> str:
@@ -125,13 +161,8 @@ def run_qaoa(
     pauli_coefficients, offset = qubo_to_ising(Q)
     qubit_op = build_qiskit_operator(pauli_coefficients, problem.n_qubits)
 
-    # SamplerV2 (unlike the now-deprecated V1 Sampler) requires an explicit
-    # transpiler/pass-manager for any backend other than Qiskit's own
-    # StatevectorSampler — QAOA's internal SamplingVQE machinery transpiles
-    # the ansatz for the target backend before running it.
-    backend = AerSimulator(method="statevector")
-    pass_manager = generate_preset_pass_manager(optimization_level=1, backend=backend)
-
+    # StatevectorSampler needs no transpiler/pass-manager, unlike Aer's
+    # SamplerV2 — see module docstring for why this matters in practice.
     sampler = Sampler(options={"shots": shots, "seed": seed})
     optimizer = COBYLA(maxiter=maxiter)
     qaoa = QAOA(sampler=sampler, optimizer=optimizer, reps=reps)
@@ -154,17 +185,6 @@ def run_qaoa(
         classical_label = "greedy_heuristic"
 
     gap = qaoa_objective_value - classical["objective_value"]
-    # Optimization score: 100 if QAOA matches classical optimum, degrading
-    # as the gap grows, floored at 0. Normalized against the demand-penalty
-    # term's own characteristic scale (lambda * D^2 — the dominant term in
-    # this QUBO's objective), NOT the classical objective's raw value.
-    # The classical objective_value itself can land near zero for
-    # small-demand problems (when cost and penalty terms partially cancel),
-    # which made this score wildly inconsistent across cities of different
-    # scales — a real 8-city test run showed Pune (gap=3.0) scoring 0.00
-    # while Hyderabad (also gap=3.0) scored 99.99, purely because their
-    # classical objective_value magnitudes differed by chance, not because
-    # one result was actually worse than the other.
     demand_scale = problem.demand_penalty_weight * max(problem.target_demand_mw, 1.0) ** 2
     optimization_score = max(0.0, 100.0 * (1 - abs(gap) / demand_scale))
 
@@ -189,14 +209,107 @@ def run_qaoa(
     }
 
 
+def _resolve_live_demand(city: str, observed: bool = False, as_of: date | None = None) -> tuple[float, date, str]:
+    """Resolve a target from the current v2 data/model pipeline.
+
+    Returns ``(target_mw, data_date, source)``. Explicit demand remains a
+    separate CLI option so a what-if run cannot be mistaken for live telemetry.
+    """
+    forecaster = get_forecaster()
+    latest_date = as_of or forecaster.latest_available_date(city)
+    if observed:
+        observed_date, observed_mw = forecaster.latest_observation(city)
+        if as_of is not None and observed_date != as_of:
+            raise ValueError(
+                f"{city}: --observed is only available for the latest observed date "
+                f"{observed_date}; received {as_of}."
+            )
+        return observed_mw, observed_date, "latest observed demand"
+
+    result = forecaster.predict(
+        ForecastRequest(city=city, horizon=ForecastHorizon.NEXT_DAY, as_of_date=latest_date)
+    )
+    return result.predicted_mw, result.as_of_date, "next-day live forecast"
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--city",
+        choices=sorted(CITY_GENERATION_CAPACITY),
+        default="Delhi",
+        help="Supported city (default: Delhi).",
+    )
+    parser.add_argument(
+        "--target-demand",
+        type=float,
+        default=None,
+        help="Explicit what-if target in MW; otherwise use the live pipeline.",
+    )
+    parser.add_argument(
+        "--observed",
+        action="store_true",
+        help="Use the newest published actual demand instead of the next-day forecast.",
+    )
+    parser.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        default=None,
+        help="Live data date in YYYY-MM-DD format; defaults to the newest complete date.",
+    )
+    parser.add_argument("--battery-power-rating", type=float, default=200.0, help="Battery power rating in MW.")
+    parser.add_argument("--reps", type=int, default=2)
+    parser.add_argument("--shots", type=int, default=2048)
+    parser.add_argument("--maxiter", type=int, default=200)
+    parser.add_argument("--seed", type=int, default=42)
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    # Smoke test — run this FIRST on your machine, before a full multi-city
-    # run, per the module docstring's sandbox-execution caveat.
-    cap = CITY_GENERATION_CAPACITY["Delhi"]
-    problem = DispatchProblem(capacity=cap, target_demand_mw=1500, battery_power_rating_mw=200)
+    args = _parse_args()
+    if args.target_demand is not None and args.target_demand <= 0:
+        raise SystemExit("--target-demand must be greater than zero.")
+    if args.battery_power_rating <= 0:
+        raise SystemExit("--battery-power-rating must be greater than zero.")
+    if args.observed and args.target_demand is not None:
+        raise SystemExit("--observed cannot be combined with --target-demand.")
+
+    if args.target_demand is None:
+        target_demand, data_date, source = _resolve_live_demand(
+            args.city, observed=args.observed, as_of=args.as_of
+        )
+    else:
+        target_demand, data_date, source = args.target_demand, args.as_of, "explicit what-if target"
+
+    # Keep the standalone runner consistent with the backend API: forecasts
+    # are city-level demand, so state capacity must be apportioned to the city
+    # before dispatch is optimized.
+    cap, _operating_metadata = operational_capacity(
+        args.city,
+        apportioned_city_capacity(args.city),
+        data_date,
+    )
+    problem = DispatchProblem(
+        capacity=cap,
+        target_demand_mw=target_demand,
+        battery_power_rating_mw=args.battery_power_rating,
+        import_capacity_mw=import_limit_mw(target_demand),
+        battery_available_mw=battery_available_mw(args.battery_power_rating),
+        battery_charge_available_mw=battery_charge_available_mw(args.battery_power_rating),
+    )
+    print(f"City: {args.city}")
+    print(f"Input: {source}")
+    print(f"As-of: {data_date or 'not applicable'}")
+    print(f"Target demand: {target_demand:.3f} MW")
     print(f"Problem: {problem.n_qubits} qubits")
 
-    result = run_qaoa(problem, reps=1, shots=512, maxiter=50)  # small/fast for a first smoke test
+    result = run_qaoa(
+        problem,
+        reps=args.reps,
+        shots=args.shots,
+        maxiter=args.maxiter,
+        seed=args.seed,
+    )
     print("QAOA decoded dispatch:", result["qaoa"]["decoded"])
     print("Classical baseline decoded dispatch:", result["classical_baseline"]["decoded"])
     print("Objective gap (QAOA - classical optimum):", result["objective_gap"])

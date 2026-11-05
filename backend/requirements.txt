@@ -42,3 +42,4 @@ qiskit-algorithms==0.3.1
 
 # --- optional: circuit diagram PNG export ---
 matplotlib==3.9.2
+pylatexenc==2.10

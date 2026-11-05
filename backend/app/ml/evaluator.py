@@ -14,6 +14,34 @@ same chronological holdout trainer.py evaluated on) — never over
 train/val, which would show an artificially good-looking fit and
 misrepresent the model's real accuracy on unseen dates. This mirrors why
 trainer.py itself only reports metrics computed on the test split.
+
+*** FIX (see project history): build_supervised_windows() was extended
+from a 4-tuple to a 5-tuple return (X, y_next_day_delta, y_next_week_delta,
+anchors, window_end_dates) as part of the delta-target fix documented in
+feature_engineering.py's module docstring -- "this return signature grew
+by one array (anchors) vs. the original version -- update every call
+site." This file's get_actual_vs_predicted was never updated when that
+change landed, and crashed with "too many values to unpack (expected 4)"
+on every call. That part is fixed by unpacking 5 values below.
+
+A second, subtler issue: y_true is always correctly reconstructed as
+anchor + delta, since it's computed fresh from real data on every call.
+But the MODEL'S OWN prediction cannot be blindly reconstructed the same
+way -- checked via check_scaler_type.py against all 5 currently-promoted
+LSTM artifacts (Ahmedabad, Chennai, Hyderabad, Kolkata, Mumbai), and
+EVERY one turned out to be an ABSOLUTE-LEVEL scaler (pre delta-target-fix),
+despite feature_engineering.py and trainer.py having since moved to the
+delta convention. Blindly adding the anchor to these models' output
+double-counted it -- visible as the "Actual vs Predicted" chart showing
+predictions ~1.5-2x too high, tracking the actual curve's shape almost
+exactly but offset multiplicatively (the same failure signature
+quantum_optimization/scripts/forecast_to_dispatch.py's docstring already
+documents for its own version of this exact bug). Now uses
+preprocessing.reconstruct_absolute_prediction, which auto-detects
+delta-vs-absolute per model via the scaler's fitted statistics, so this
+stays correct for both currently-deployed (absolute-level) artifacts and
+any future retrain (which WILL produce delta-based scalers, per the
+now-fixed trainer.py). ***
 """
 from __future__ import annotations
 
@@ -145,14 +173,19 @@ def get_actual_vs_predicted(
     df = fe.add_lag_features(df)
     feature_cols = list(joblib.load(paths.feature_columns_path))
 
-    X, y_day, y_week, dates = fe.build_supervised_windows(df, feature_cols, lookback=lookback)
+    # build_supervised_windows returns a 5-tuple: X, y_next_day_delta,
+    # y_next_week_delta, anchors, window_end_dates -- see module docstring.
+    X, y_day_delta, y_week_delta, anchors, dates = fe.build_supervised_windows(
+        df, feature_cols, lookback=lookback
+    )
     if len(X) == 0:
         raise ValueError(f"No usable windows for {city} — cannot compute actual-vs-predicted.")
 
     train_end, val_end = _time_based_split_indices(len(X))
     X_te = X[val_end:]
-    y_day_te = y_day[val_end:]
-    y_week_te = y_week[val_end:]
+    y_day_delta_te = y_day_delta[val_end:]
+    y_week_delta_te = y_week_delta[val_end:]
+    anchors_te = anchors[val_end:]
     dates_te = dates[val_end:]  # these are WINDOW-END dates, not target dates
 
     model = keras.models.load_model(paths.model_path)
@@ -164,15 +197,29 @@ def get_actual_vs_predicted(
     preds = model.predict(X_te_s, verbose=0)
 
     if horizon == ForecastHorizon.NEXT_DAY:
-        y_actual = y_day_te
-        y_pred = pp.inverse_target_scaler(day_scaler, preds["next_day"])
+        y_true_delta = y_day_delta_te
+        scaler = day_scaler
+        raw_preds = preds["next_day"]
         offset_days = 1
     elif horizon == ForecastHorizon.NEXT_WEEK:
-        y_actual = y_week_te
-        y_pred = pp.inverse_target_scaler(week_scaler, preds["next_week"])
+        y_true_delta = y_week_delta_te
+        scaler = week_scaler
+        raw_preds = preds["next_week"]
         offset_days = 7
     else:
         raise ValueError(f"Unsupported horizon: {horizon}")
+
+    # y_true is always correctly reconstructed -- it comes fresh from real
+    # data every call, via build_supervised_windows, which unconditionally
+    # returns deltas. Only the MODEL'S OWN output needs era-detection,
+    # since we don't control (or necessarily know) which era's scaler
+    # convention the currently-promoted artifact was trained under -- see
+    # preprocessing.reconstruct_absolute_prediction's docstring.
+    y_actual = anchors_te + y_true_delta
+    y_pred = np.array([
+        pp.reconstruct_absolute_prediction(scaler, raw_preds[i], anchors_te[i])
+        for i in range(len(anchors_te))
+    ])
 
     target_dates = pd.to_datetime(dates_te) + pd.Timedelta(days=offset_days)
 

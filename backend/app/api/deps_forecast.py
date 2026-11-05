@@ -20,9 +20,7 @@ from pathlib import Path
 from app.application.forecasting.forecast_city_load_use_case import ForecastCityLoadUseCase
 from app.core.config import get_settings
 from app.infrastructure.repositories.csv_forecast_data_provider import CSVForecastDataProvider
-from app.ml.feature_engineering import LOOKBACK_DAYS
 from app.ml.interfaces import Forecaster
-from app.ml.routing_forecaster import RoutingForecaster
 
 
 def _build_data_provider() -> CSVForecastDataProvider:
@@ -38,25 +36,18 @@ def _build_data_provider() -> CSVForecastDataProvider:
     """
     settings = get_settings()
     data_dir = Path(settings.ML_DATA_DIR)
-    if not data_dir.exists():
-        raise FileNotFoundError(
-            f"Settings.ML_DATA_DIR resolved to '{data_dir.resolve()}', which doesn't "
-            f"exist. Check your .env / ML_DATA_DIR setting, or run this process from "
-            f"the repo root where ml-training/data/ lives."
-        )
     return CSVForecastDataProvider(data_dir)
 
 
 @lru_cache(maxsize=1)
 def get_forecaster() -> Forecaster:
     """
-    Singleton for the process lifetime — LSTMForecaster caches loaded
-    Keras models per city internally (see lstm_model.py), so constructing
-    it once and reusing it avoids reloading every model from disk on
-    every request.
+    Process-wide singleton: the v2 models (GBT + LSTM, trained in ml-training/v2).
+    V2Forecaster caches each city's feature data (rebuilt automatically when the CSVs change
+    after a daily refresh) and the loaded models, so it is built once and reused per request.
     """
-    provider = _build_data_provider()
-    return RoutingForecaster(feature_data_provider=provider, lookback=LOOKBACK_DAYS)
+    from app.ml.v2_forecaster import V2Forecaster
+    return V2Forecaster()
 
 
 def get_forecast_use_case() -> ForecastCityLoadUseCase:

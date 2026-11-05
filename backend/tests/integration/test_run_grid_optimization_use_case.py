@@ -33,6 +33,13 @@ class FakeForecastRepository:
         self.created = []
         self._next_id = 1
 
+    async def get_for_key(self, city_id, horizon, as_of_date, model_version):
+        # NEW: the use case reuses an already-stored identical forecast row instead of inserting a duplicate.
+        for r in self.created:
+            if (r.city_id, r.horizon, r.as_of_date, r.model_version) == (city_id, horizon, as_of_date, model_version):
+                return r
+        return None
+
     async def create(self, **fields):
         record = SimpleNamespace(id=self._next_id, **fields)
         self._next_id += 1
@@ -175,8 +182,9 @@ async def test_model_not_found_translated_to_domain_error():
 
 
 async def test_insufficient_history_translated_to_domain_error():
-    """Regression test for the real error you hit: as_of_date defaulting
-    to today() against the static 2024-09-29 dataset."""
+    """Regression test for the real error you hit: a forecast date with no full 14-day window of real data.
+    The message now points at GET /forecast/{city}/latest-available-date (it used to cite the old
+    2024-09-29 dataset end, which no longer exists)."""
     forecaster = FakeForecaster(
         raise_exc=InsufficientHistoryError("No real data row for as_of_date=2026-07-31")
     )
@@ -187,7 +195,7 @@ async def test_insufficient_history_translated_to_domain_error():
         forecaster=forecaster,
         forecast_repository=FakeForecastRepository(),
     )
-    with pytest.raises(ForecastRequiredButUnavailableError, match="2024-09-29"):
+    with pytest.raises(ForecastRequiredButUnavailableError, match="latest-available-date"):
         await use_case.build_problem(
             city_id=1, target_demand_mw=None, forecast_as_of_date=None, battery_power_rating_mw=100
         )

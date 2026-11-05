@@ -44,9 +44,9 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
   const [error, setError] = useState<string>('');
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
 
-  // Seed a sensible default from a REAL forecast, but the backend genuinely
-  // supports omitting target_demand_mw entirely and auto-deriving it from a
-  // fresh LSTM forecast server-side — so this is a suggestion, not a
+  // Seed a sensible default from the newest REAL forecast, but the backend
+  // genuinely supports omitting target_demand_mw entirely and auto-deriving
+  // it server-side — so this is a suggestion, not a
   // required value. See run_grid_optimization_use_case.py's demand
   // resolution logic.
   useEffect(() => {
@@ -58,29 +58,44 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
     if (circuitDiagramUrl) URL.revokeObjectURL(circuitDiagramUrl);
     setCircuitDiagramUrl(null);
 
-    Promise.allSettled([
-      api.getLatestAvailableDate(selectedCity.name),
-      api.getLatestOptimization(selectedCity.id),
-      api.getOptimizationHistory(selectedCity.id),
-      api.getCircuitSummary(selectedCity.id),
-    ]).then(([dateRes, latestRes, historyRes, circuitRes]) => {
-      if (!isMounted) return;
-
-      if (dateRes.status === 'fulfilled') {
-        setLatestDate(dateRes.value.latest_available_date);
-      }
-      if (latestRes.status === 'fulfilled') {
-        setResult(latestRes.value);
-        setSuggestedDemand(latestRes.value.allocation_result.target_demand_mw);
-      }
-      if (historyRes.status === 'fulfilled') {
-        setHistory(historyRes.value);
-      }
-      if (circuitRes.status === 'fulfilled') {
-        setCircuitSummary(circuitRes.value);
-      }
-      setLoadingInitial(false);
-    });
+    api.getLatestAvailableDate(selectedCity.name)
+      .then(async dateResponse => {
+        if (!isMounted) return;
+        setLatestDate(dateResponse.latest_available_date);
+        const [forecastRes, latestRes, historyRes, circuitRes] = await Promise.allSettled([
+          api.getNextDayForecast(selectedCity.name, dateResponse.latest_available_date),
+          api.getLatestOptimization(selectedCity.id),
+          api.getOptimizationHistory(selectedCity.id),
+          api.getCircuitSummary(selectedCity.id),
+        ]);
+        if (!isMounted) return;
+        if (forecastRes.status === 'fulfilled') {
+          setSuggestedDemand(forecastRes.value.predicted_mw);
+        }
+        const currentForecastDemand =
+          forecastRes.status === 'fulfilled' ? forecastRes.value.predicted_mw : null;
+        if (
+          latestRes.status === 'fulfilled' &&
+          currentForecastDemand != null &&
+          Math.abs(
+            latestRes.value.allocation_result.target_demand_mw - currentForecastDemand
+          ) < 0.1
+        ) {
+          setResult(latestRes.value);
+        }
+        if (historyRes.status === 'fulfilled') {
+          setHistory(historyRes.value);
+        }
+        if (circuitRes.status === 'fulfilled') {
+          setCircuitSummary(circuitRes.value);
+        }
+      })
+      .catch(err => {
+        if (isMounted) setError(err.message || 'Failed to load current optimization inputs');
+      })
+      .finally(() => {
+        if (isMounted) setLoadingInitial(false);
+      });
 
     return () => { isMounted = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -210,7 +225,7 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
           </button>
         </div>
         <p className="text-[11px] text-slate-500 mt-2">
-          Leaving the demand field blank lets the backend derive it from a fresh next-day LSTM forecast automatically.
+          Leaving the demand field blank lets the backend derive it from the newest live next-day forecast automatically.
         </p>
       </div>
 
@@ -259,7 +274,7 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
               <div className="text-2xl font-extrabold text-white mt-1">
                 {result.cost_reduction_pct != null ? `${result.cost_reduction_pct}%` : '—'}
               </div>
-              <span className="text-xs text-slate-400 mt-2 block">vs. unoptimized all-coal baseline</span>
+              <span className="text-xs text-slate-400 mt-2 block">modeled relative cost vs. all-coal baseline</span>
             </div>
 
             <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800">
@@ -268,6 +283,20 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
                 {renewablePct != null ? `${renewablePct}%` : '—'}
               </div>
               <span className="text-xs text-slate-400 mt-2 block">Hydro + Wind + Solar of dispatch</span>
+            </div>
+
+            <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Power Loss Change</span>
+              <div className={`text-2xl font-extrabold mt-1 ${
+                result.power_loss_reduction_pct != null && result.power_loss_reduction_pct >= 0
+                  ? 'text-emerald-400'
+                  : 'text-amber-400'
+              }`}>
+                {result.power_loss_reduction_pct != null
+                  ? `${result.power_loss_reduction_pct > 0 ? '+' : ''}${result.power_loss_reduction_pct}%`
+                  : '—'}
+              </div>
+              <span className="text-xs text-slate-400 mt-2 block">vs. all-coal loss baseline; negative means higher modeled losses</span>
             </div>
           </div>
 
@@ -305,6 +334,10 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
                   <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex justify-between">
                     <span className="text-slate-400">Total Supply:</span>
                     <span className="text-white font-semibold">{allocation.total_supply_mw.toLocaleString()} MW</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex justify-between">
+                    <span className="text-slate-400">Grid Import:</span>
+                    <span className="text-violet-300 font-semibold">{allocation.import_mw.toLocaleString()} MW</span>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex justify-between">
                     <span className="text-slate-400">Mismatch:</span>
@@ -392,7 +425,7 @@ export const QAOAOptimizationView: React.FC<QAOAOptimizationViewProps> = ({ sele
               <img
                 src={circuitDiagramUrl}
                 alt={`${selectedCity.name} QAOA ansatz circuit diagram`}
-                className="w-full rounded-xl border border-slate-800 bg-white"
+                className="w-full max-w-3xl max-h-64 object-contain mx-auto rounded-xl border border-slate-800 bg-white"
               />
             )}
           </div>

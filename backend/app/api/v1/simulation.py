@@ -1,7 +1,7 @@
 """
 Simulation API router. Scoped for now to weather-driven scenarios (see
 project scoping discussion: weather scenarios re-run the real trained
-LSTM on perturbed inputs; generation/infrastructure scenarios are a
+v2 models (GBT for next-day) on perturbed weather inputs; generation/infrastructure scenarios are a
 separate mechanism — QAOA capacity override, not LSTM re-forecast — and
 get their own module as a follow-up).
 """
@@ -9,7 +9,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.api.deps_forecast import get_data_provider, get_forecaster
+from app.api.deps_forecast import get_forecaster
 from app.application.forecasting.exceptions import (
     ForecastUnavailableError,
     InsufficientForecastHistoryError,
@@ -21,6 +21,8 @@ from app.application.forecasting.forecast_city_load_use_case import (
 )
 from app.core.rbac import require_any_authenticated_role
 from app.ml.interfaces import ForecastHorizon
+from app.ml.model_registry import ModelNotFoundError
+from app.ml.preprocessing import InsufficientHistoryError
 from app.simulation.scenarios import WEATHER_SCENARIOS
 from app.simulation.weather_scenario_forecaster import forecast_under_scenario
 
@@ -56,7 +58,7 @@ async def run_weather_scenario(
             ForecastCityLoadInput(city=scenario.city, horizon=ForecastHorizon.NEXT_DAY, as_of_date=as_of_date)
         )
         scenario_result = forecast_under_scenario(
-            base_feature_provider=get_data_provider(),
+            forecaster=get_forecaster(),
             city=scenario.city,
             perturbation=scenario.perturbation,
             as_of_date=as_of_date,
@@ -66,6 +68,11 @@ async def run_weather_scenario(
     except ForecastUnavailableError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except InsufficientForecastHistoryError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    # forecast_under_scenario raises the ML-layer errors directly (the baseline use case translates its own)
+    except ModelNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except InsufficientHistoryError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
     delta_mw = round(scenario_result.predicted_mw - baseline.predicted_mw, 2)

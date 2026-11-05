@@ -3,6 +3,9 @@ import {
   CityDetail,
   NationalOverview,
   ForecastResponse,
+  AccuracyResponse,
+  LiveForecast,
+  LiveScorecard,
   LossCurvePoint,
   ActualVsPredictedPoint,
   OptimizationResult,
@@ -38,6 +41,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 
   const res = await fetch(`${API_BASE}${endpoint}`, {
     ...options,
+    cache: 'no-store',
     headers
   });
 
@@ -107,12 +111,23 @@ export const api = {
   // Forecasting — backend/app/api/v1/forecast.py
   // ---------------------------------------------------------------------
   getLatestAvailableDate: (city: string) =>
-    request<{ city: string; latest_available_date: string }>(`/forecast/${city}/latest-available-date`),
+    request<{
+      city: string;
+      latest_available_date: string;
+      latest_demand_date?: string;
+      latest_weather_date?: string;
+      complete_lookback_date?: string;
+    }>(`/forecast/${city}/latest-available-date`),
+  getNextDayForecast: (city: string, asOfDate: string) =>
+    request<ForecastResponse>(`/forecast/${city}/next_day?as_of_date=${asOfDate}`),
   getForecast: (city: string, horizon: 'next_day' | 'next_week', asOfDate?: string) =>
     request<ForecastResponse>(`/forecast/${city}/${horizon}${asOfDate ? `?as_of_date=${asOfDate}` : ''}`),
   getLossCurve: (city: string) => request<LossCurvePoint[]>(`/forecast/${city}/loss-curve`),
   getActualVsPredicted: (city: string, horizon: 'next_day' | 'next_week' = 'next_day') =>
     request<ActualVsPredictedPoint[]>(`/forecast/${city}/actual-vs-predicted?horizon=${horizon}`),
+  getAccuracy: (city: string) => request<AccuracyResponse>(`/forecast/${city}/accuracy`),
+  getLiveForecasts: () => request<LiveForecast[]>('/forecast/live'),
+  getLiveScorecard: () => request<LiveScorecard>('/forecast/live/scorecard'),
 
   // ---------------------------------------------------------------------
   // QAOA Optimization — backend/app/api/v1/optimization.py

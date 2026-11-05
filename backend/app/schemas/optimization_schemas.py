@@ -16,9 +16,8 @@ class OptimizationRunRequest(BaseModel):
         default=None,
         description=(
             "Only used when target_demand_mw is omitted. Most recent real data "
-            "date to condition the forecast on. The static dataset currently ends "
-            "2024-09-29 — omitting this defaults to 'yesterday' (today's real "
-            "date) and WILL fail until a live ingestion pipeline exists."
+            "date to condition the forecast on. If omitted, the backend uses "
+            "the newest complete date currently available in the live data."
         ),
     )
     battery_power_rating_mw: float = Field(default=200.0, gt=0)

@@ -96,6 +96,11 @@ async def _run_scenario_optimization(
             forecaster=get_forecaster(),
             forecast_repository=ForecastRepository(session),
         )
+        city = await CityRepository(session).get_by_id(city_id)
+        if city is None or scenario.city != city.name:
+            raise DomainError(
+                f"Scenario '{scenario_key}' is for {scenario.city}, not the requested city."
+            )
         baseline_problem, forecast_id = await use_case.build_problem(
             city_id, None, forecast_as_of_date, battery_power_rating_mw
         )
@@ -106,6 +111,9 @@ async def _run_scenario_optimization(
         capacity=perturbed_capacity,
         target_demand_mw=baseline_problem.target_demand_mw,  # SAME demand — isolates the capacity change
         battery_power_rating_mw=battery_power_rating_mw,
+        import_capacity_mw=baseline_problem.import_capacity_mw,
+        battery_available_mw=baseline_problem.battery_available_mw,
+        battery_charge_available_mw=baseline_problem.battery_charge_available_mw,
     )
 
     optimizer = QAOAGridOptimizer()
@@ -116,8 +124,8 @@ async def _run_scenario_optimization(
         "scenario": scenario.name,
         "target_demand_mw": baseline_problem.target_demand_mw,
         "forecast_id": forecast_id,
-        "baseline_allocation": baseline_result["qaoa"]["decoded"],
-        "scenario_allocation": scenario_result["qaoa"]["decoded"],
+        "baseline_allocation": baseline_result.get("recommended_decoded", baseline_result["qaoa"]["decoded"]),
+        "scenario_allocation": scenario_result.get("recommended_decoded", scenario_result["qaoa"]["decoded"]),
     }
 async def _run_generation_scenario_job(
     job_id: str,
@@ -140,6 +148,11 @@ async def _run_generation_scenario_job(
                 forecaster=get_forecaster(),
                 forecast_repository=ForecastRepository(session),
             )
+            city = await CityRepository(session).get_by_id(city_id)
+            if city is None or scenario.city != city.name:
+                raise DomainError(
+                    f"Scenario '{scenario_key}' is for {scenario.city}, not the requested city."
+                )
             baseline_problem, forecast_id = await use_case.build_problem(
                 city_id, None, forecast_as_of_date, battery_power_rating_mw
             )
@@ -162,8 +175,8 @@ async def _run_generation_scenario_job(
             "scenario": scenario.name,
             "target_demand_mw": baseline_problem.target_demand_mw,
             "forecast_id": forecast_id,
-            "baseline_allocation": baseline_result["qaoa"]["decoded"],
-            "scenario_allocation": scenario_result["qaoa"]["decoded"],
+            "baseline_allocation": baseline_result.get("recommended_decoded", baseline_result["qaoa"]["decoded"]),
+            "scenario_allocation": scenario_result.get("recommended_decoded", scenario_result["qaoa"]["decoded"]),
         }
 
         # NEW — persist
@@ -337,14 +350,16 @@ async def get_optimization_explanation(
     summary = (
         f"For a target demand of {alloc.get('target_demand_mw', 0):.1f} MW, QAOA dispatched "
         f"{renewable_mw:.1f} MW from renewables (hydro/wind/solar) and "
-        f"{alloc.get('coal_mw', 0):.1f} MW from coal, with the battery {battery_action}. "
+        f"{alloc.get('coal_mw', 0):.1f} MW from coal and "
+        f"{alloc.get('import_mw', 0):.1f} MW from grid import, with the battery {battery_action}. "
+        f"The resulting supply-demand mismatch is {abs(float(alloc.get('mismatch_mw', 0))):.1f} MW. "
         f"This allocation {match_note}."
     )
     # NEW — expected savings, derived from the already-computed cost metric
     if record.cost_reduction_pct is not None:
         expected_savings = (
-            f"Approximately {float(record.cost_reduction_pct):.1f}% cost reduction "
-            f"versus an unoptimized all-coal dispatch baseline."
+            f"Modeled relative dispatch cost is approximately {float(record.cost_reduction_pct):.1f}% lower "
+            f"than the illustrative all-coal baseline; this is not a measured tariff saving."
         )
     else:
         expected_savings = "Not available for this run (computed only for runs after the cost-metric feature was added)."

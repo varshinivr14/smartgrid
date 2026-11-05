@@ -55,7 +55,14 @@ export interface CityDetail {
 export interface CityOverview {
   city_id: number;
   city_name: string;
+  current_demand_mw: number | null;
+  demand_date: string | null;
   latest_forecast_mw: number | null;
+  forecast_as_of_date: string | null;
+  forecast_target_date: string | null;
+  // LIVE optimization of the current forecast (not read from the database): 'ready' | 'running' | 'failed' | null
+  optimization_status: 'ready' | 'running' | 'failed' | null;
+  optimization_demand_mw: number | null;
   latest_optimization_score: number | null;
   grid_stability_score: number | null;
   cost_reduction_pct: number | null;
@@ -69,7 +76,10 @@ export interface CityOverview {
 // Matches backend/app/schemas/dashboard_schemas.py::NationalOverview
 export interface NationalOverview {
   total_cities: number;
-  cities_with_data: number;
+  cities_with_data: number;          // cities whose live optimization is ready
+  optimizations_pending: number;     // cities still computing
+  current_demand_mw: number | null;
+  demand_date: string | null;
   national_forecast_demand_mw: number | null;
   avg_optimization_score: number | null;
   avg_grid_stability_score: number | null;
@@ -112,6 +122,7 @@ export interface ActualVsPredictedPoint {
   date: string;
   actual_mw: number;
   predicted_mw: number;
+  persistence_mw?: number;
 }
 
 // Matches backend/app/schemas/optimization_schemas.py::DispatchAllocation
@@ -223,4 +234,91 @@ export interface User {
   full_name: string;
   role: 'admin' | 'grid_operator' | 'engineer' | 'researcher';
   is_active: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// v2 forecasting analytics — match backend/app/ml/v2_analytics.py responses.
+// ---------------------------------------------------------------------------
+export interface ModelMetric {
+  mae: number;
+  mape: number;
+}
+
+export interface HorizonAccuracy {
+  horizon: 'next_day' | 'next_week';
+  chosen_model: string; // "GBT" | "GBT + LSTM average"
+  models: {
+    persistence: ModelMetric;
+    same_weekday_last_week?: ModelMetric; // next_day only
+    gbt: ModelMetric;
+    lstm?: ModelMetric;
+    chosen: ModelMetric;
+  };
+  skill_vs_persistence: number; // 0.25 = 25% lower MAE than persistence
+}
+
+// GET /forecast/{city}/accuracy
+export interface AccuracyResponse {
+  city: string;
+  n_test: number;
+  test_start: string;
+  test_end: string;
+  horizons: HorizonAccuracy[];
+}
+
+// GET /forecast/live
+export interface LiveForecast {
+  city: string;
+  horizon: 'next_day' | 'next_week';
+  as_of: string;
+  target_date: string;
+  today_mw: number;
+  forecast_mw: number;
+}
+
+export interface ScorecardSummary {
+  horizon: 'next_day' | 'next_week';
+  n: number;
+  chosen_mape: number;
+  persistence_mape: number;
+  skill_vs_persistence: number;
+  win_pct: number;
+}
+
+export interface ScorecardRecent {
+  city: string;
+  horizon: 'next_day' | 'next_week';
+  target_date: string;
+  actual_mw: number;
+  forecast_mw: number;
+  persistence_mw: number;
+}
+
+// GET /forecast/live/scorecard
+export interface LiveScorecard {
+  logged: number;
+  scored: number;
+  summary: ScorecardSummary[];
+  recent: ScorecardRecent[];
+  note: string | null;
+}
+
+// GET /forecast/{city}/recent — real demand for the last N days + next-day forecasts that were
+// logged BEFORE their target day (prospective, see live_update.py). Feeds the live forecast graph.
+export interface RecentActual {
+  date: string;
+  actual_mw: number;
+}
+
+export interface LoggedForecast {
+  as_of: string;
+  target_date: string;
+  forecast_mw: number;
+}
+
+export interface RecentDemandResponse {
+  city: string;
+  end: string;
+  actual: RecentActual[];
+  logged_next_day: LoggedForecast[];
 }

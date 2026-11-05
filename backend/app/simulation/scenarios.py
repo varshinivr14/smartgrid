@@ -1,8 +1,7 @@
-"""Scenario definitions — pure data, no logic. Weather scenarios only for
-now; generation/infrastructure scenarios (solar failure, coal shutdown,
-transmission failure) use a different mechanism (QAOA capacity override,
-not LSTM re-forecast) and get their own module later."""
+"""Weather scenario definitions shared by every supported city."""
 from dataclasses import dataclass
+
+from app.application.forecasting.forecast_city_load_use_case import SUPPORTED_CITIES
 
 
 @dataclass(frozen=True)
@@ -27,16 +26,27 @@ class WeatherScenario:
     perturbation: WeatherPerturbation
 
 
-WEATHER_SCENARIOS: dict[str, WeatherScenario] = {
-    "heatwave_delhi": WeatherScenario(
-        key="heatwave_delhi",
-        name="Heatwave in Delhi",
-        city="Delhi",
-        description=(
-            "+8°C temperature spike with reduced humidity across the "
-            "forecast's 14-day lookback window, consistent with a real "
-            "North Indian summer heatwave event."
-        ),
-        perturbation=WeatherPerturbation(temperature_c_delta=8.0, humidity_pct_delta=-10.0),
-    ),
-}
+def _build_weather_scenarios() -> dict[str, WeatherScenario]:
+    scenarios: dict[str, WeatherScenario] = {}
+    for city in sorted(SUPPORTED_CITIES):
+        slug = city.lower()
+        scenarios[f"heatwave_{slug}"] = WeatherScenario(
+            key=f"heatwave_{slug}",
+            name=f"Heatwave in {city}",
+            city=city,
+            description="+8°C and -10% humidity across the 14-day lookback window.",
+            perturbation=WeatherPerturbation(
+                temperature_c_delta=8.0, humidity_pct_delta=-10.0
+            ),
+        )
+        scenarios[f"cloud_cover_{slug}"] = WeatherScenario(
+            key=f"cloud_cover_{slug}",
+            name=f"Heavy Cloud Cover in {city}",
+            city=city,
+            description="60% lower solar irradiance across the 14-day lookback window.",
+            perturbation=WeatherPerturbation(solar_irradiance_multiplier=0.4),
+        )
+    return scenarios
+
+
+WEATHER_SCENARIOS = _build_weather_scenarios()

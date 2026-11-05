@@ -4,20 +4,30 @@ Single source of truth for all runtime settings — nothing else in the codebase
 should read os.environ directly.
 """
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, PostgresDsn, RedisDsn, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+DEFAULT_ML_DATA_DIR = (BACKEND_DIR / "../ml-training/data").resolve()
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     # --- App ---
     PROJECT_NAME: str = "Quantum-AI Digital Twin — Indian Smart Grid"
     ENVIRONMENT: Literal["development", "staging", "production", "test"] = "development"
     API_V1_PREFIX: str = "/api/v1"
-    ML_DATA_DIR: str = "ml-training/data"
+    ML_DATA_DIR: str = str(DEFAULT_ML_DATA_DIR)
     DEBUG: bool = False
 
     # --- Security / JWT ---
@@ -48,6 +58,16 @@ class Settings(BaseSettings):
         if isinstance(v, str) and v.startswith("postgresql://"):
             return v.replace("postgresql://", "postgresql+psycopg://", 1)
         return v
+
+    @field_validator("ML_DATA_DIR", mode="before")
+    @classmethod
+    def _normalize_ml_data_dir(cls, v):
+        if not v:
+            return str(DEFAULT_ML_DATA_DIR)
+        path = Path(v).expanduser()
+        if not path.is_absolute():
+            path = (BACKEND_DIR / path).resolve()
+        return str(path)
 
 
 @lru_cache

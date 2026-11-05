@@ -1,0 +1,36 @@
+"""
+Builds a multi-day instance list for qaoa_verification.py from the REAL next-day forecasts the models made on the
+held-out test days (ml-training/results_v2/preds/<city>_gbt.csv, column p1 = forecast demand in MW).
+One day per row, so QAOA is tested on many different demand levels instead of a single day per city.
+Pune is skipped by default (it is a scaled copy of Mumbai, so it adds no independent problem).
+
+    python make_qaoa_instances.py --days 20            # -> quantum_optimization/scripts/qaoa_instances.csv
+"""
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+CITIES = ["Delhi", "Mumbai", "Pune", "Bangalore", "Hyderabad", "Chennai", "Kolkata", "Ahmedabad"]
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ap = argparse.ArgumentParser()
+ap.add_argument("--days", type=int, default=20, help="days sampled per city (evenly spaced over the test period)")
+ap.add_argument("--include-pune", action="store_true")
+ap.add_argument("--preds-dir", type=Path, default=REPO_ROOT / "ml-training/results_v2/preds")
+ap.add_argument("--output", type=Path, default=REPO_ROOT / "quantum_optimization/scripts/qaoa_instances.csv")
+a = ap.parse_args()
+
+rows = []
+for city in CITIES:
+    if city == "Pune" and not a.include_pune:
+        continue
+    f = a.preds_dir / f"{city.lower()}_gbt.csv"
+    if not f.exists():
+        print(f"[skip] {city}: {f} not found"); continue
+    d = pd.read_csv(f, parse_dates=["as_of"])
+    pick = d.iloc[np.linspace(0, len(d) - 1, min(a.days, len(d))).astype(int)]
+    rows += [{"city": city, "target_demand_mw": round(float(r.p1), 2), "as_of": str(r.as_of.date())} for r in pick.itertuples()]
+out = pd.DataFrame(rows, columns=["city", "target_demand_mw", "as_of"])
+a.output.parent.mkdir(parents=True, exist_ok=True); out.to_csv(a.output, index=False)
+print(f"{len(out)} instances ({out.city.nunique()} cities) -> {a.output}")

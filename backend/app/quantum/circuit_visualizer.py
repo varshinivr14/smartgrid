@@ -18,9 +18,8 @@ against qiskit/qiskit.circuit.library, not executable in the authoring
 sandbox (no qiskit installed). Validate on your machine first (see
 __main__ block) before trusting the output.
 
-Requires matplotlib for circuit.draw(output="mpl") — not a hard Qiskit
-dependency, add it to requirements.txt if it's not already installed:
-    pip install matplotlib
+Requires matplotlib and pylatexenc for circuit.draw(output="mpl"); both are
+declared in backend/requirements.txt.
 """
 from __future__ import annotations
 
@@ -73,8 +72,10 @@ def save_circuit_diagram(
     for _ in range(decompose_level):
         circuit_to_draw = circuit_to_draw.decompose()
 
-    fig = circuit_to_draw.draw(output="mpl", fold=fold, style="iqp")
-    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    # Keep the dashboard/report image compact; the circuit summary carries
+    # the exact structural metrics separately.
+    fig = circuit_to_draw.draw(output="mpl", fold=fold, scale=0.55, style="iqp")
+    fig.savefig(output_path, dpi=100, bbox_inches="tight", pad_inches=0.05)
     return output_path
 
 

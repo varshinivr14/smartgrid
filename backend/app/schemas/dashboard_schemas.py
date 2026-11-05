@@ -4,7 +4,14 @@ from pydantic import BaseModel
 class CityOverview(BaseModel):
     city_id: int
     city_name: str
+    current_demand_mw: float | None
+    demand_date: str | None
     latest_forecast_mw: float | None
+    forecast_as_of_date: str | None
+    forecast_target_date: str | None
+    # "ready" | "running" | "failed" | None (no forecast, so nothing to optimize). Live, not from the database.
+    optimization_status: str | None = None
+    optimization_demand_mw: float | None = None
     latest_optimization_score: float | None
     grid_stability_score: float | None
     cost_reduction_pct: float | None
@@ -17,7 +24,10 @@ class CityOverview(BaseModel):
 
 class NationalOverview(BaseModel):
     total_cities: int
-    cities_with_data: int
+    cities_with_data: int            # cities whose LIVE optimization is ready
+    optimizations_pending: int = 0   # cities whose live optimization is still computing
+    current_demand_mw: float | None
+    demand_date: str | None
     national_forecast_demand_mw: float | None
     avg_optimization_score: float | None
     avg_grid_stability_score: float | None

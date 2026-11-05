@@ -1,190 +1,129 @@
 """
-Task 3: runs the full real-forecast -> QAOA-dispatch pipeline across all
-8 cities, collecting results into a summary CSV. Same discipline as
-train_lstm.py's training_summary.csv: one city's failure doesn't abort
-the whole run, and QAOA is NEVER reported without its classical baseline
-comparison alongside it.
+Runs the REAL QAOA optimization for every city through your running backend
+API and writes one results CSV. Every number comes from your actual backend
+(real LSTM forecast -> real QUBO/QAOA -> real grid_metrics formulas); nothing
+is recomputed here.
 
-NOTE ON SANDBOX EXECUTION: requires TensorFlow, Qiskit, and real trained
-model artifacts, none of which exist in this sandbox. Untested end-to-end
-— every underlying function it calls has been individually validated on
-your machine already (forecast_to_dispatch.py, qaoa_optimizer.py), this
-script is straightforward orchestration on top of those.
+Usage (backend must be running on :8000):
+    cd backend
+    python run_all_cities_api.py                 # prompts for password
+    python run_all_cities_api.py admin           # username as argument
 
-WATCH FOR: Delhi and Kolkata have wind_mw=0 in generation_capacity.py's
-real data (see its docstring on the Delhi/West Bengal extraction
-confidence caveat). Their 4 "wind block" qubits contribute zero to every
-term in the QUBO (capacity=0 -> cost=0 and the demand-matching weight for
-those qubits is also 0) — mathematically correct (unused capacity truly
-doesn't matter), not a bug, but worth noting: those qubits are functionally
-inert for these two cities, simulating 4 qubits' worth of Aer computation
-for zero optimization benefit. Flagged here rather than silently accepted;
-a future iteration could dynamically exclude zero-capacity sources from
-DispatchProblem's variable index instead — not done in this pass to avoid
-touching hamiltonian_builder.py's already-tested, already-verified code
-without a concrete correctness reason to do so.
-
-Run from quantum-optimization/scripts/:
-    python run_all_cities.py              # next_day horizon (default)
-    python run_all_cities.py next_week    # next_week horizon
+Output: backend/optimization_results_all_cities.csv
+Only the Python standard library is used.
 """
 from __future__ import annotations
 
+import csv
+import getpass
+import json
 import sys
-from pathlib import Path
+import time
+import urllib.error
+import urllib.request
 
-import pandas as pd
-
-sys.path.insert(0, str(Path(__file__).parent))
-from forecast_to_dispatch import build_dispatch_problem_from_forecast  # noqa: E402
-from generation_capacity import CITY_GENERATION_CAPACITY  # noqa: E402
-from qaoa_optimizer import run_qaoa  # noqa: E402
-
-RESULTS_DIR = Path(__file__).parent.parent / "results"
-
-SOURCES = ("coal", "hydro", "wind", "solar")
+BASE = "http://127.0.0.1:8000/api/v1"
+POLL_SECONDS = 3
+MAX_WAIT_SECONDS = 900  # per city
 
 
-def run_city(
-    city: str,
-    horizon: str = "next_day",
-    reps: int = 2,
-    shots: int = 1024,
-    maxiter: int = 100,
-    battery_power_rating_mw: float = 200.0,
-    battery_conflict_penalty_weight: float | None = None,
-) -> dict:
-    """
-    Real forecast -> DispatchProblem -> QAOA + classical baseline, for one
-    city. `battery_power_rating_mw` is currently a FIXED value across all
-    cities (see generation_capacity.py's docstring — no real per-city
-    battery rating dataset exists yet), which is more noticeable for
-    small-capacity cities (Delhi: ~2,630 MW total dispatchable, so 200 MW
-    battery = ~7.6% of capacity) vs large ones (Gujarat: ~37,600 MW total,
-    so 200 MW = ~0.5%) — worth deciding whether to scale this per-city
-    once a real source is found, not silently treated as equally
-    significant everywhere.
-    """
-    problem, forecast = build_dispatch_problem_from_forecast(
-        city,
-        horizon=horizon,
-        battery_power_rating_mw=battery_power_rating_mw,
-        battery_conflict_penalty_weight=battery_conflict_penalty_weight,
+def call(method: str, path: str, token: str | None = None, body: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{BASE}{path}", data=data, method=method)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path} -> HTTP {e.code}: {e.read().decode()[:300]}") from e
+
+
+def run_city(token: str, city: dict) -> dict:
+    latest = call("GET", f"/forecast/{city['name']}/latest-available-date", token)
+    as_of = latest["latest_available_date"]
+    accepted = call(
+        "POST",
+        f"/optimization/{city['id']}/run",
+        token,
+        {"forecast_as_of_date": as_of, "battery_power_rating_mw": 100},
     )
-    result = run_qaoa(problem, reps=reps, shots=shots, maxiter=maxiter)
-
-    capacity = CITY_GENERATION_CAPACITY[city]
-    zero_capacity_sources = [s for s in SOURCES if getattr(capacity, f"{s}_mw") == 0]
-
-    return {
-        "city": city,
-        "forecast": forecast,
-        "n_qubits": problem.n_qubits,
-        "zero_capacity_sources": zero_capacity_sources,
-        "qaoa_dispatch": result["qaoa"]["decoded"],
-        "classical_dispatch": result["classical_baseline"]["decoded"],
-        "classical_method": result["classical_baseline"]["method"],
-        "objective_gap": result["objective_gap"],
-        "optimization_score": result["optimization_score"],
-        "matched_optimum": result["qaoa_matches_classical_optimum"],
-    }
+    job_id = accepted["job_id"]
+    waited = 0
+    while waited < MAX_WAIT_SECONDS:
+        time.sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+        job = call("GET", f"/optimization/jobs/{job_id}", token)
+        if job["status"] == "completed":
+            return job["result"]
+        if job["status"] == "failed":
+            raise RuntimeError(f"job failed: {job.get('error')}")
+    raise RuntimeError(f"timed out after {MAX_WAIT_SECONDS}s")
 
 
-def main(
-    horizon: str = "next_day",
-    battery_conflict_penalty_weight: float | None = None,
-    reps: int = 2,
-    shots: int = 1024,
-    maxiter: int = 100,
-) -> None:
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+def main() -> None:
+    username = sys.argv[1] if len(sys.argv) > 1 else input("Username: ")
+    password = getpass.getpass("Password: ")
+    token = call("POST", "/auth/login", None, {"username": username, "password": password})["access_token"]
 
-    all_results = []
-    failures = []
-    for city in CITY_GENERATION_CAPACITY:
-        print(f"\n{'=' * 60}\n{city}\n{'=' * 60}")
+    cities = call("GET", "/cities", token)
+    rows, failures = [], []
+
+    for city in cities:
+        print(f"\n=== {city['name']} (id {city['id']}) ===", flush=True)
+        started = time.time()
         try:
-            result = run_city(
-                city,
-                horizon=horizon,
-                reps=reps,
-                shots=shots,
-                maxiter=maxiter,
-                battery_conflict_penalty_weight=battery_conflict_penalty_weight,
-            )
-            all_results.append(result)
-            print(f"  forecast: {result['forecast']}")
-            print(
-                f"  n_qubits: {result['n_qubits']} "
-                f"(zero-capacity sources: {result['zero_capacity_sources'] or 'none'})"
-            )
-            print(f"  QAOA dispatch: {result['qaoa_dispatch']}")
-            print(
-                f"  optimization_score: {result['optimization_score']}, "
-                f"matched_optimum: {result['matched_optimum']}"
-            )
-        except Exception as e:  # noqa: BLE001 — one city's failure shouldn't abort the run
-            print(f"  [FAILED] {city}: {e}")
-            failures.append({"city": city, "error": str(e)})
+            r = run_city(token, city)
+        except Exception as e:  # one city failing must not abort the rest
+            print(f"  [FAILED] {e}")
+            failures.append((city["name"], str(e)))
+            continue
+        a = r["allocation_result"]
+        renewable = a["hydro_mw"] + a["wind_mw"] + a["solar_mw"]
+        rows.append({
+            "city": city["name"],
+            "target_demand_mw": a["target_demand_mw"],
+            "optimization_score": r["optimization_score"],
+            "matched_classical_optimum": r["matched_classical_optimum"],
+            "objective_gap": r["objective_gap"],
+            "coal_mw": a["coal_mw"], "hydro_mw": a["hydro_mw"], "wind_mw": a["wind_mw"],
+            "solar_mw": a["solar_mw"], "import_mw": a["import_mw"],
+            "battery_charge_mw": a["battery_charge_mw"],
+            "battery_discharge_mw": a["battery_discharge_mw"],
+            "mismatch_mw": a["mismatch_mw"], "battery_conflict": a["battery_conflict"],
+            "renewable_share_pct": round(100 * renewable / max(a["total_supply_mw"], 1), 2),
+            "cost_reduction_pct": r["cost_reduction_pct"],
+            "power_loss_reduction_pct": r["power_loss_reduction_pct"],
+            "grid_stability_score": r["grid_stability_score"],
+            "execution_time_ms": r["execution_time_ms"],
+        })
+        print(f"  score={r['optimization_score']} matched={r['matched_classical_optimum']} "
+              f"cost_reduction={r['cost_reduction_pct']}% ({time.time() - started:.0f}s)")
 
-    if all_results:
-        summary_rows = []
-        for r in all_results:
-            qd, cd = r["qaoa_dispatch"], r["classical_dispatch"]
-            row = {
-                "city": r["city"],
-                "n_qubits": r["n_qubits"],
-                "zero_capacity_sources": ", ".join(r["zero_capacity_sources"]) or "none",
-                "anchor_mw": r["forecast"]["anchor_mw"],
-                f"{horizon}_forecast_mw": r["forecast"][f"{horizon}_mw"],
-                "targets_were_deltas": r["forecast"]["targets_were_deltas"],
-                "qaoa_coal_mw": qd["coal_mw"], "qaoa_hydro_mw": qd["hydro_mw"],
-                "qaoa_wind_mw": qd["wind_mw"], "qaoa_solar_mw": qd["solar_mw"],
-                "qaoa_battery_charge_mw": qd["battery_charge_mw"],
-                "qaoa_battery_discharge_mw": qd["battery_discharge_mw"],
-                "qaoa_mismatch_mw": qd["mismatch_mw"],
-                "qaoa_battery_conflict": qd["battery_conflict"],
-                "classical_coal_mw": cd["coal_mw"], "classical_hydro_mw": cd["hydro_mw"],
-                "classical_wind_mw": cd["wind_mw"], "classical_solar_mw": cd["solar_mw"],
-                "classical_battery_charge_mw": cd["battery_charge_mw"],
-                "classical_battery_discharge_mw": cd["battery_discharge_mw"],
-                "classical_mismatch_mw": cd["mismatch_mw"],
-                "classical_battery_conflict": cd["battery_conflict"],
-                "classical_method": r["classical_method"],
-                "objective_gap": r["objective_gap"],
-                "optimization_score": r["optimization_score"],
-                "matched_optimum": r["matched_optimum"],
-            }
-            summary_rows.append(row)
+    # CO2 reduction is not stored per run; the dashboard computes it with the
+    # real compute_co2_reduction_pct from each city's latest allocation.
+    overview = call("GET", "/dashboard/overview", token)
+    co2 = {c["city_name"]: c["co2_reduction_pct"] for c in overview["cities"]}
+    for row in rows:
+        row["co2_reduction_pct"] = co2.get(row["city"])
 
-        summary_df = pd.DataFrame(summary_rows)
-        summary_path = RESULTS_DIR / f"optimization_summary_{horizon}.csv"
-        summary_df.to_csv(summary_path, index=False)
-        print(f"\n{'=' * 60}\nSummary written to {summary_path}\n{'=' * 60}")
-        print(summary_df.to_string(index=False))
-
-        n_matched = int(summary_df["matched_optimum"].sum())
-        print(f"\n{n_matched}/{len(summary_df)} cities: QAOA matched classical optimum exactly")
-
-        not_matched = summary_df[~summary_df["matched_optimum"]]
-        if len(not_matched) > 0:
-            print("\nCities where QAOA did NOT match the classical optimum (worth investigating, not averaging away):")
-            print(not_matched[["city", "objective_gap", "optimization_score"]].to_string(index=False))
-
-    if failures:
-        print(f"\n{len(failures)} cit{'y' if len(failures) == 1 else 'ies'} failed:")
-        for f in failures:
-            print(f"  - {f['city']}: {f['error']}")
+    if rows:
+        out = "optimization_results_all_cities.csv"
+        with open(out, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+        n = len(rows)
+        avg = lambda k: sum(r[k] for r in rows if r[k] is not None) / n
+        print(f"\nSaved {n} cities -> {out}")
+        print(f"Avg optimization score : {avg('optimization_score'):.2f}")
+        print(f"Avg cost reduction     : {avg('cost_reduction_pct'):.2f}%")
+        print(f"Avg CO2 reduction      : {avg('co2_reduction_pct'):.2f}%")
+        print(f"Matched classical optimum: {sum(r['matched_classical_optimum'] for r in rows)}/{n}")
+    for name, err in failures:
+        print(f"FAILED: {name}: {err}")
 
 
 if __name__ == "__main__":
-    horizon_arg = sys.argv[1] if len(sys.argv) > 1 else "next_day"
-    penalty_arg = float(sys.argv[2]) if len(sys.argv) > 2 else None
-    reps_arg = int(sys.argv[3]) if len(sys.argv) > 3 else 2
-    maxiter_arg = int(sys.argv[4]) if len(sys.argv) > 4 else 100
-    main(
-        horizon_arg,
-        battery_conflict_penalty_weight=penalty_arg,
-        reps=reps_arg,
-        maxiter=maxiter_arg,
-    )
+    main()
